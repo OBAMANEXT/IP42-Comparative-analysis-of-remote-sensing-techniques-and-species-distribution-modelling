@@ -1,0 +1,15 @@
+# directory content
+Black_Sea_habitat_data_init.gpkg
+Estonia_habitat_data_init.gpkg
+Finland_habitat_data_init_no_bathy.gpkg
+Greece_habitat_data_init.gpkg
+Kattegat_habitat_data_init.gpkg
+Norway_habitat_data_init.gpkg
+Wadden_Sea_habitat_data_init.gpkg
+Black_Sea_habitat_data_init.RData
+Estonia_habitat_data_init.RData
+Finland_habitat_data_init_no_bathy.RData
+Greece_habitat_data_init.RData
+Kattegat_habitat_data_init.RData
+Norway_habitat_data_init.RData
+Wadden_Sea_habitat_data_init.RData

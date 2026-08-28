@@ -1,0 +1,1039 @@
+---
+title: "Fit SDMs"
+output: html_notebook
+---
+
+# Setup
+
+```{r}
+library(terra)
+library(sf)
+library(ggplot2)
+library(dismo)
+library(gbm)
+library(mgcv)
+library(ggplot2)
+library(reshape2)
+library(GGally)
+
+source("FitModelsFolds.R")
+
+## Make map
+eu_map <- read_sf("../../../MPA_EU/data/boundaries/EuropeSeas.shp")
+
+plotMap <- function(habitat, site, dist = 10000) {
+  
+  dat <- read_sf(paste0("R:/Spatial_block/", site, "/", site, "_habitat_data_init_encoded_folds.gpkg"))
+  dat <- st_transform(dat, st_crs(eu_map))
+  
+  eu_c <- st_crop(eu_map, st_buffer(dat, dist = 10000))
+  g <- ggplot(eu_c) + geom_sf(fill = "white")
+  g <- g + geom_sf(data = dat, aes(col = hab_class))
+  g <- g + coord_sf(expand = FALSE)
+  g <- g + scale_color_brewer(palette = "Dark2")
+  g <- g + theme_classic() + theme(panel.background = element_rect(fill = "grey85"),
+                                   legend.background = element_rect("white"),
+                                   legend.title = element_blank())
+  g
+  
+}
+
+
+plotResponse <- function(site, env_vars, habitat = NA,
+                         factor_col = NA, factor_var = NA) {
+  mdls <- c("GLM", "GAM", "BRT")
+  length_pred <- 200
+  env_var_dat <- NULL
+  
+  for (k in 1:length(mdls)) {
+    mdl = mdls[k]
+    
+    list_mdls <- list.files(paste0("../", site, "/SDM/models/"), full.names = TRUE)
+    mdl_list <- grep(paste0("/", mdl), list_mdls, value = TRUE)
+    
+    if (!is.na(habitat)) {
+      mdl_list <- grep(habitat, mdl_list, value = TRUE)
+    }
+    
+    
+    for(i in 1:10) {
+      mdl_file <- mdl_list[[i]]
+      load(mdl_file)
+      
+      if (mdl == "GLM") {
+        x_data <- model$data
+      } else if (mdl == "GAM") {
+        x_data <- model$model
+      } else if (mdl == "BRT") {
+        x_data <- model$gbm.call$dataframe
+      }
+      
+      for (j in 1:length(env_vars)) {
+        env_var <- env_vars[[j]]
+        other_vars <- env_vars[env_vars != env_var]
+        mean_vars <- apply(x_data[, names(x_data) %in% other_vars,
+                                  drop = FALSE], 2, mean, na.rm = TRUE)
+        
+        env_var_t <- as.data.frame(seq(min(x_data[, env_var], na.rm = TRUE),
+                                       max(x_data[, env_var], na.rm = TRUE),
+                                       length.out = length_pred),
+                                   nm = env_var)
+        pred_frame <- merge(env_var_t, as.data.frame(t(mean_vars)))
+        
+        if (!is.na(factor_var)) {
+          pred_frame <- merge(pred_frame,
+                              as.data.frame(factor_var,
+                                            nm = factor_col))
+        }
+        
+        
+        pred_frame$Fold <- i
+        pred_frame$Var <- env_var
+        pred_frame$Probability <- predict(model, pred_frame,
+                                          type = "response")
+        pred_frame$var_value <- pred_frame[, env_var]
+        pred_frame$mdl <- mdl
+        
+        env_var_dat <- rbind(env_var_dat, pred_frame)
+      }
+    } 
+  }
+  
+  g <- ggplot(env_var_dat, aes(var_value,
+                               Probability,
+                               col = as.factor(Fold))) + geom_line()
+  g <- g + facet_grid(mdl~Var, scales = "free_x")
+  g <- g + xlab("Variable value")
+  g <- g + scale_y_continuous(limits = c(0, 1))
+  g <- g + theme_bw() + theme(legend.title = element_blank())
+  g
+  
+}
+
+plotPairs <- function(habitat, site, env_var_cont, bins = 10) {
+  
+  dat <- read_sf(paste0("R:/Spatial_block/", site, "/", site, "_habitat_data_init_encoded_folds.gpkg"))
+  dat <- st_drop_geometry(dat)
+  dat[!dat$hab_class %in% habitat, "hab_class"] <- "Other"
+  dat_graph <- dat[, names(dat) %in% c(env_var_cont)]
+  dat_graph <- cbind(data.frame(Habitat = dat$hab_class), dat_graph)
+  
+  g <- ggpairs(dat_graph, columns = 2:ncol(dat_graph), upper = "blank",
+               ggplot2::aes(colour = Habitat, alpha = 0.2), legend = 1)
+  g <- g + theme_classic() + scale_fill_brewer(palette = "Dark2", aesthetics = c("colour", "fill"))
+  g <- g + scale_alpha(guide = "none")
+  g
+}
+
+```
+
+
+# Danish Straits - seagrass
+
+```{r warning=FALSE}
+
+plotMap(habitat = "SAV", "Kattegat", dist = 10000)
+
+```
+
+
+
+```{r eval = FALSE}
+
+gam_formula <- formula(y ~ s(depth, k = 3) + s(seabed_par, k = 3) +
+                         s(salinity_5, k = 3) + substrate)
+glm_formula <- formula(y ~ poly(depth, 2) + seabed_par + substrate + salinity_5)
+
+FitModels(habitat = "SAV",
+          site = "Kattegat",
+          env_var = c("substrate", "depth", "seabed_par", "salinity_5"),
+          gam_formula = gam_formula,
+          glm_formula = glm_formula,
+          LR = 0.01)
+
+
+```
+
+
+```{r fig.cap="Histograms of each continues response variable, colours indicated preasence absence for the habitat.", warning=FALSE, message=FALSE}
+
+plotPairs(habitat = c("SAV", "Algae"),
+          site = "Kattegat",
+          env_var_cont = c("depth", "seabed_par",
+                           "salinity_5", "salinity_mean"))
+
+```
+
+
+## Response variables
+
+```{r, fig.cap="The predicted probability of occurence plotted against the response of each continues variable included in the model. Other variables kept at mean value", warning=FALSE, message=FALSE}
+
+plotResponse(site = "Kattegat", habitat = "SAV",
+             factor_col = "substrate", factor_var = "Sand",
+             env_vars = c("depth", "seabed_par", "salinity_5"))
+
+
+```
+
+## Maps
+
+```{r}
+png("../graphs/maps/Kattegat_SAV_map.png", height = 20,
+    width = 20,
+    units = "cm", res = 400)
+
+par(mfrow = c(2, 3))
+maps <- rast("../summary_rasters/Graph/Kattegat_SAV.tif")
+
+plot(maps[[1]], main = "BRT", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[2]], main = "GAM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[3]], main = "GLM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Kattegat_SAV_RF.tif")
+plot(map_1, main = "RF", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Kattegat_SAV_XGB.tif")
+plot(map_1, main = "XGB", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Kattegat_SAV_SVM.tif")
+plot(map_1, main = "SVM", breaks = c(seq(0, 100, by = 10)))
+
+dev.off()
+
+```
+
+
+
+# Danish Straits - macroalgae
+
+```{r warning=FALSE}
+
+plotMap(habitat = "Algae", "Kattegat", dist = 10000)
+
+```
+
+
+```{r eval = FALSE}
+
+gam_formula <- formula(y ~ s(depth, k = 3) + s(seabed_par, k = 3) +
+                         s(salinity_mean, k = 3) + substrate)
+glm_formula <- formula(y ~ poly(depth, 2) + seabed_par +
+                         substrate + salinity_mean)
+
+FitModels(habitat = "Algae",
+          site = "Kattegat",
+          env_var = c("substrate", "depth", "seabed_par", "salinity_mean"),
+          gam_formula = gam_formula,
+          glm_formula = glm_formula,
+          LR = 0.01)
+
+
+```
+
+
+## Response variables
+
+```{r, fig.cap="The predicted probability of occurence plotted against the response of each continues variable included in the model. Other variables kept at mean value", warning=FALSE, message=FALSE}
+
+plotResponse(site = "Kattegat", habitat = "Algae",
+             factor_col = "substrate", factor_var = "Mixed sediment",
+             env_vars = c("depth", "seabed_par", "salinity_mean"))
+
+
+```
+
+## Maps
+
+```{r}
+png("../graphs/maps/Kattegat_algae_map.png", height = 20,
+    width = 20,
+    units = "cm", res = 400)
+
+par(mfrow = c(2, 3))
+maps <- rast("../summary_rasters/Graph/Kattegat_Algae.tif")
+
+plot(maps[[1]], main = "BRT", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[2]], main = "GAM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[3]], main = "GLM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Kattegat_Algae_RF.tif")
+plot(map_1, main = "RF", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Kattegat_Algae_XGB.tif")
+plot(map_1, main = "XGB", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Kattegat_Algae_SVM.tif")
+plot(map_1, main = "SVM", breaks = c(seq(0, 100, by = 10)))
+
+dev.off()
+
+```
+
+
+# Black Sea - seagrass
+
+```{r warning=FALSE}
+
+plotMap(habitat = "Zostera", "Black_Sea", dist = 1)
+
+```
+
+
+```{r eval = FALSE}
+
+gam_formula <- formula(y ~ substrate + s(depth, k = 3) + s(waves, k = 3) + s(seabed_par, k = 3))
+glm_formula <- formula(y ~ substrate + poly(depth, 2) + waves + seabed_par)
+env_var = c("depth", "seabed_par", "waves", "substrate")
+
+FitModels(habitat = "Zostera",
+          site = "Black_Sea",
+          env_var = env_var,
+          gam_formula = gam_formula,
+          glm_formula = glm_formula,
+          LR = 0.001)
+
+
+```
+
+
+```{r fig.cap="Histograms of each continues response variable, colours indicated preasence absence for the habitat.", warning=FALSE, message=FALSE}
+
+plotPairs(habitat = c("Zostera", "Algae"),
+          site = "Black_Sea",
+          env_var_cont = c("depth", "seabed_par", "waves"))
+
+```
+
+## Response variables
+
+```{r}
+plotResponse(site = "Black_Sea",
+             habitat = "Zostera",
+             factor_col = "substrate",
+             factor_var = "Sand",
+             env_vars = c("depth", "seabed_par", "waves"))
+```
+
+
+
+## Maps
+
+```{r}
+
+png("../graphs/maps/Black_Sea_Seagrass_map.png", height = 10, width = 20,
+    units = "cm", res = 400)
+
+par(mfrow = c(2, 3))
+maps <- rast("../summary_rasters/Graph/Black_Sea_Zostera.tif")
+
+plot(maps[[1]], main = "BRT", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[2]], main = "GAM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[3]], main = "GLM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Black_Sea_Zostera_RF.tif")
+plot(map_1, main = "RF", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Black_Sea_Zostera_XGB.tif")
+plot(map_1, main = "XGB", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Black_Sea_Zostera_SVM.tif")
+plot(map_1, main = "SVM", breaks = c(seq(0, 100, by = 10)))
+
+dev.off()
+
+```
+
+
+# Black Sea - Macroalgae
+
+```{r warning=FALSE}
+
+plotMap(habitat = "Algae", "Black_Sea", dist = 1)
+
+```
+
+```{r eval = FALSE}
+
+gam_formula <- formula(y ~ s(depth, k = 3) + s(waves, k = 3) + s(seabed_par, k = 3) + substrate)
+glm_formula <- formula(y ~ poly(depth, 2) + waves + seabed_par + substrate)
+env_var = c("depth", "seabed_par", "waves", "substrate")
+
+FitModels(habitat = "Algae",
+          site = "Black_Sea",
+          env_var = env_var,
+          gam_formula = gam_formula,
+          glm_formula = glm_formula,
+          LR = 0.001)
+
+
+```
+
+
+## Response variables
+
+```{r}
+plotResponse(site = "Black_Sea",
+             habitat = "Algae",
+             factor_col = "substrate",
+             factor_var = "Rock or other hard substrata",
+             env_vars = c("depth", "seabed_par", "waves"))
+```
+
+
+
+## Maps
+
+```{r}
+
+png("../graphs/maps/Black_Sea_algae_map.png", height = 10, width = 20,
+    units = "cm", res = 400)
+
+par(mfrow = c(2, 3))
+maps <- rast("../summary_rasters/Graph/Black_Sea_Algae.tif")
+
+plot(maps[[1]], main = "BRT", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[2]], main = "GAM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[3]], main = "GLM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Black_Sea_Algae_RF.tif")
+plot(map_1, main = "RF", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Black_Sea_Algae_XGB.tif")
+plot(map_1, main = "XGB", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Black_Sea_Algae_SVM.tif")
+plot(map_1, main = "SVM", breaks = c(seq(0, 100, by = 10)))
+
+dev.off()
+
+```
+
+# Wadden Sea - seagrass
+
+```{r warning=FALSE}
+
+plotMap(habitat = "Zostera", "Wadden_Sea", dist = 1)
+
+```
+
+
+```{r eval = FALSE}
+
+gam_formula <- formula(y ~ s(depth, k = 3) + s(salinity, k = 3) +
+                         s(seabed_par, k = 3) + s(flow, k = 3) + habitat)
+glm_formula <- formula(y ~ poly(depth, 2) + salinity + seabed_par, + flow + habitat)
+
+FitModels(habitat = "Zostera",
+          site = "Wadden_Sea",
+          env_var = c("depth", "salinity", "seabed_par",
+                      "flow", "habitat"),
+          gam_formula = gam_formula,
+          glm_formula = glm_formula,
+          LR = 0.1)
+
+
+```
+
+
+
+```{r fig.cap="Histograms of each continues response variable, colours indicated preasence absence for the habitat.", warning=FALSE, message=FALSE}
+
+plotPairs(habitat = "Zostera",
+          site = "Wadden_Sea",
+          env_var_cont = c("depth", "salinity", "seabed_par", "flow"))
+
+```
+
+
+
+## Response variables
+
+```{r fig.cap="The predicted probability of occurence plotted against the response of each continues variable included in the model. Other variables kept at mean value", warning=FALSE, message=FALSE}
+
+plotResponse(site = "Wadden_Sea",
+             factor_col = "habitat",
+             factor_var = "2",
+             env_vars = c("depth", "salinity", "seabed_par", "flow"))
+
+
+```
+
+
+## Maps
+
+```{r}
+
+png("../graphs/maps/Wadden_Sea_Zostera.png", height = 10, width = 20,
+    units = "cm", res = 400)
+
+par(mfrow = c(2, 3))
+maps <- rast("../summary_rasters/Graph/Wadden_Sea_Zostera.tif")
+
+plot(maps[[1]], main = "BRT", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[2]], main = "GAM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[3]], main = "GLM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Wadden_Sea_Zostera_RF.tif")
+plot(map_1, main = "RF", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Wadden_Sea_Zostera_XGB.tif")
+plot(map_1, main = "XGB", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Wadden_Sea_Zostera_SVM.tif")
+plot(map_1, main = "SVM", breaks = c(seq(0, 100, by = 10)))
+
+dev.off()
+
+```
+
+# NE Gulf of Riga Bay Fucus
+
+
+```{r warning=FALSE}
+
+plotMap(habitat = "Fucus", "Estonia", dist = 1)
+
+```
+
+
+```{r eval = FALSE}
+
+glm_formula <- formula(y ~ poly(depth, 2) + zsd + waves + salinity + substrate)
+gam_formula <- formula(y ~ s(depth, k = 3) + s(salinity, k = 3) +
+                         s(zsd, k = 3) + s(waves, k = 3) + substrate)
+
+FitModels(habitat = "Fucus",
+          site = "Estonia",
+          env_var = c("depth", "zsd", "waves", "salinity", "substrate"),
+          gam_formula = gam_formula,
+          glm_formula = glm_formula,
+          LR = 0.001)
+
+
+```
+
+
+```{r fig.cap="Histograms of each continues response variable, colours indicated preasence absence for the habitat.", warning=FALSE, message=FALSE}
+
+plotPairs(habitat = c("Fucus", "Low", "OtherSAV"),
+          site = "Estonia",
+          env_var_cont = c("depth", "zsd", "waves", "salinity"))
+
+```
+
+
+
+## Response variables
+
+```{r}
+plotResponse(site = "Estonia",
+             habitat = "Fucus",
+             factor_col = "substrate",
+             factor_var = "Mixed sediment",
+             env_vars = c("depth", "zsd",
+                          "waves", "salinity"))
+
+```
+
+
+## Maps
+
+```{r}
+
+png("../graphs/maps/Estonia_Fucus_map.png", height = 10, width = 20,
+    units = "cm", res = 400)
+
+par(mfrow = c(2, 3))
+maps <- rast("../summary_rasters/Graph/Estonia_Fucus.tif")
+
+plot(maps[[1]], main = "BRT", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[2]], main = "GAM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[3]], main = "GLM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Estonia_Fucus_RF.tif")
+plot(map_1, main = "RF", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Estonia_Fucus_XGB.tif")
+plot(map_1, main = "XGB", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Estonia_Fucus_SVM.tif")
+plot(map_1, main = "SVM", breaks = c(seq(0, 100, by = 10)))
+
+dev.off()
+
+```
+
+# NE Gulf of Riga SAV
+
+
+```{r eval = FALSE}
+
+glm_formula <- formula(y ~ poly(depth, 2) + zsd + waves +
+                         salinity + substrate)
+gam_formula <- formula(y ~ s(depth, k = 3) + s(salinity, k = 3) +
+                         s(zsd, k = 3) + s(waves, k = 3) + substrate)
+
+FitModels(habitat = "OtherSAV",
+          site = "Estonia",
+          env_var = c("depth", "zsd", "waves", "salinity", "substrate"),
+          gam_formula = gam_formula,
+          glm_formula = glm_formula,
+          LR = 0.001)
+
+
+```
+
+
+
+```{r fig.cap="Histograms of each continues response variable, colours indicated preasence absence for the habitat.", warning=FALSE, message=FALSE}
+
+plotPairs(habitat = "OtherSAV",
+          site = "Estonia",
+          env_var_cont = c("depth", "zsd", "waves", "salinity"))
+
+```
+
+
+
+## Response variables
+
+```{r}
+plotResponse(site = "Estonia",
+             habitat = "OtherSAV",
+             factor_col = "substrate",
+             factor_var = "Mixed sediment",
+             env_vars = c("depth", "zsd",
+                          "waves", "salinity"))
+
+```
+
+
+## Maps
+
+```{r}
+
+png("../graphs/maps/Estonia_OtherSAV_map.png", height = 10, width = 20,
+    units = "cm", res = 400)
+
+par(mfrow = c(2, 3))
+maps <- rast("../summary_rasters/Graph/Estonia_OtherSAV.tif")
+
+plot(maps[[1]], main = "BRT", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[2]], main = "GAM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[3]], main = "GLM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Estonia_OtherSAV_RF.tif")
+plot(map_1, main = "RF", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Estonia_Fucus_XGB.tif")
+plot(map_1, main = "XGB", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Estonia_Fucus_SVM.tif")
+plot(map_1, main = "SVM", breaks = c(seq(0, 100, by = 10)))
+
+dev.off()
+
+```
+
+# Saronikos Gulf
+
+```{r warning=FALSE}
+
+plotMap(habitat = "Posidonia", "Greece", dist = 1)
+
+```
+
+
+```{r eval = FALSE}
+
+glm_formula <- formula(y ~ poly(depth, 2) + seabed_par)
+gam_formula <- formula(y ~ s(depth, k = 3) + s(seabed_par, k = 3))
+
+FitModels(habitat = "Posidonia",
+          site = "Greece",
+          env_var = c("depth", "seabed_par"),
+          gam_formula = gam_formula,
+          glm_formula = glm_formula,
+          LR = 0.0001)
+
+
+
+```
+
+
+```{r fig.cap="Histograms of each continues response variable, colours indicated preasence absence for the habitat.", warning=FALSE, message=FALSE}
+
+plotPairs(habitat = "Posidonia",
+          site = "Greece",
+          env_var_cont = c("depth", "seabed_par"))
+
+```
+
+
+
+## Response variables
+
+```{r, fig.cap="The predicted probability of occurence plotted against the response of each continues variable included in the model. Other variables kept at mean value", warning=FALSE, message=FALSE}
+
+plotResponse(site = "Greece",
+             env_vars = c("depth", "seabed_par"))
+
+
+```
+
+## Maps
+
+```{r}
+
+png("../graphs/maps/Greece_Posidonia_map.png", height = 20, width = 15,
+    units = "cm", res = 400)
+
+par(mfrow = c(3, 3))
+maps <- rast("../summary_rasters/Graph/Greece_Posidonia.tif")
+
+plot(maps[[1]], main = "BRT", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[2]], main = "GAM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[3]], main = "GLM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Greece_Posidonia_RF.tif")
+plot(map_1, main = "RF", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Greece_Posidonia_XGB.tif")
+plot(map_1, main = "XGB", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Greece_Posidonia_SVM.tif")
+plot(map_1, main = "SVM", breaks = c(seq(0, 100, by = 10)))
+
+
+## High resolution
+map_1 <- rast("../summary_rasters/GreeceVHR_Posidonia_RF_VHR.tif")
+plot(map_1, main = "RF VHR", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/GreeceVHR_Posidonia_XGB_VHR.tif")
+plot(map_1, main = "XGB VHR", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/GreeceVHR_Posidonia_SVM_VHR.tif")
+plot(map_1, main = "SVM VHR", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+dev.off()
+
+
+```
+
+
+# Møre coast
+
+
+```{r warning=FALSE}
+
+plotMap(habitat = "Kelp", "Norway", dist = 1)
+
+```
+
+
+```{r eval = FALSE}
+
+gam_formula <- formula(y ~ s(depth, k = 3) + substrate + s(seabed_par, k = 3))
+glm_formula <- formula(y ~ poly(depth, 2) + substrate + seabed_par)
+
+FitModels(habitat = "Kelp",
+          site = "Norway",
+          env_var = c("substrate", "depth", "seabed_par"),
+          gam_formula = gam_formula,
+          glm_formula = glm_formula,
+          LR = 0.001)
+
+
+```
+
+
+```{r fig.cap="Histograms of each continues response variable, colours indicated preasence absence for the habitat.", warning=FALSE, message=FALSE}
+
+plotPairs(habitat = "Kelp",
+          site = "Norway",
+          env_var_cont = c("depth", "seabed_par"))
+
+```
+
+
+
+## Response variables
+
+```{r, fig.cap="The predicted probability of occurence plotted against the response of each continues variable included in the model. Other variables kept at mean value and substrate set to rocky.", warning=FALSE, message=FALSE}
+
+plotResponse(site = "Norway",
+             env_vars = c("depth", "seabed_par"),
+             factor_col = "substrate",
+             factor_var = "Rock or other hard substrata")
+
+
+```
+
+## Maps
+
+```{r}
+
+png("../graphs/maps/Norway_Kelp_map.png", height = 10, width = 20,
+    units = "cm", res = 400)
+
+par(mfrow = c(2, 3))
+maps <- rast("../summary_rasters/Graph/Norway_Kelp.tif")
+
+plot(maps[[1]], main = "BRT", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[2]], main = "GAM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[3]], main = "GLM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Norway_Kelp_RF.tif")
+plot(map_1, main = "RF", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Norway_Kelp_XGB.tif")
+plot(map_1, main = "XGB", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Norway_Kelp_SVM.tif")
+plot(map_1, main = "SVM", breaks = c(seq(0, 100, by = 10)))
+
+dev.off()
+
+```
+
+
+# Finland Fucus
+
+```{r warning=FALSE}
+
+plotMap(habitat = "Fucus", "Finland", dist = 1)
+
+```
+
+
+```{r eval = FALSE}
+
+gam_formula <- formula(y ~ s(depth, k = 3) + s(zsd, k = 3) +
+                         s(salinity, k = 3) + s(SWM, k = 3) +
+                         substrate)
+glm_formula <- formula(y ~ poly(depth, 2) + SWM + zsd +
+                         substrate + salinity)
+
+FitModels(habitat = "Fucus",
+          site = "Finland",
+          env_var = c("substrate", "depth", "SWM",
+                      "zsd", "salinity"),
+          gam_formula = gam_formula,
+          glm_formula = glm_formula,
+          LR = 0.01)
+
+
+```
+
+
+```{r fig.cap="Histograms of each continues response variable, colours indicated preasence absence for the habitat.", warning=FALSE, message=FALSE}
+
+plotPairs(habitat = c("Fucus", "OtherSAV", "Low"),
+          site = "Finland",
+          env_var_cont = c("depth", "zsd", "SWM", "salinity"))
+
+```
+
+
+
+## Response variables
+
+```{r, fig.cap="The predicted probability of occurence plotted against the response of each continues variable included in the model. Other variables kept at mean value", warning=FALSE, message=FALSE}
+
+plotResponse(site = "Finland",
+             habitat = "Fucus",
+             env_vars = c("depth", "zsd", "SWM", "salinity"),
+             factor_col = "substrate", factor_var = as.factor(5))
+
+
+```
+
+## Maps
+
+```{r}
+
+png("../graphs/maps/Finland_fucus_map.png", height = 20, width = 15,
+    units = "cm", res = 400)
+
+par(mfrow = c(3, 3))
+maps <- rast("../summary_rasters/Graph/Finland_Fucus.tif")
+
+plot(maps[[1]], main = "BRT SDM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[2]], main = "GAM SDM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[3]], main = "GLM SDM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Finland_Fucus_RF.tif")
+plot(map_1, main = "RF Sentinel", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Finland_Fucus_XGB.tif")
+plot(map_1, main = "XGB Sentinel", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Finland_Fucus_SVM.tif")
+plot(map_1, main = "SVM Sentinel", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+
+## High resolution
+map_1 <- rast("../summary_rasters/Finland_Fucus_RF_VHR.tif")
+plot(map_1, main = "RF VHR", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Finland_Fucus_XGB_VHR.tif")
+plot(map_1, main = "XGB VHR", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Finland_Fucus_SVM_VHR.tif")
+plot(map_1, main = "SVM VHR", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+dev.off()
+
+
+```
+
+
+# Finland SAV
+
+
+```{r eval = FALSE}
+
+gam_formula <- formula(y ~ s(depth, k = 3) + s(zsd, k = 3) +
+                         s(salinity, k = 3) + s(SWM, k = 3) +
+                         substrate)
+glm_formula <- formula(y ~ poly(depth, 2) + SWM + zsd +
+                         substrate + salinity)
+
+FitModels(habitat = "OtherSAV",
+          site = "Finland",
+          env_var = c("substrate", "depth", "SWM",
+                      "zsd", "salinity"),
+          gam_formula = gam_formula,
+          glm_formula = glm_formula,
+          LR = 0.01)
+
+
+```
+
+
+```{r fig.cap="Histograms of each continues response variable, colours indicated preasence absence for the habitat.", warning=FALSE, message=FALSE}
+
+plotPairs(habitat = "OtherSAV",
+          site = "Finland",
+          env_var_cont = c("depth", "zsd", "SWM", "salinity"))
+
+```
+
+
+
+## Response variables
+
+```{r, fig.cap="The predicted probability of occurence plotted against the response of each continues variable included in the model. Other variables kept at mean value", warning=FALSE, message=FALSE}
+
+plotResponse(site = "Finland",
+             habitat = "OtherSAV",
+             env_vars = c("depth", "zsd", "SWM", "salinity"),
+             factor_col = "substrate", factor_var = as.factor(5))
+
+
+```
+
+
+## Maps
+
+```{r}
+
+
+png("../graphs/maps/Finland_OtherSAV_map.png", height = 20, width = 15,
+    units = "cm", res = 400)
+
+par(mfrow = c(3, 3))
+maps <- rast("../summary_rasters/Graph/Finland_OtherSAV.tif")
+
+plot(maps[[1]], main = "BRT", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[2]], main = "GAM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+plot(maps[[3]], main = "GLM", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Finland_OtherSAV_RF.tif")
+plot(map_1, main = "RF", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Finland_OtherSAV_XGB.tif")
+plot(map_1, main = "XGB", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Finland_OtherSAV_SVM.tif")
+plot(map_1, main = "SVM", breaks = c(seq(0, 100, by = 10)))
+
+## High resolution
+map_1 <- rast("../summary_rasters/Finland_OtherSAV_RF_VHR.tif")
+plot(map_1, main = "RF VHR", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Finland_OtherSAV_XGB_VHR.tif")
+plot(map_1, main = "XGB VHR", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+map_1 <- rast("../summary_rasters/Finland_OtherSAV_SVM_VHR.tif")
+plot(map_1, main = "SVM VHR", breaks = c(seq(0, 100, by = 10)),
+     legend = FALSE)
+
+dev.off()
+
+```

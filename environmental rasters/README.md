@@ -1,0 +1,8 @@
+# directory content
+Black_Sea_environmenta_variables.tif
+Estonia_environmenta_variables.tif
+Finland_environmenta_variables_no_depth.tif
+Greece_environmenta_variables.tif
+Kattegat_environmenta_variables.tif
+Norway_environmenta_variables.tif
+Wadden_Sea_environmenta_variables.tif
